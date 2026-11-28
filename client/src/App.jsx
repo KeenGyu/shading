@@ -1,0 +1,211 @@
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { exportXlsx } from "./exportExcel.js";
+
+const TABS = [
+  { id: "new", label: "New accounts", due: "Monthly due" },
+  { id: "current", label: "Current", due: "Monthly due" },
+  { id: "overdue", label: "Overdue", due: "Total overdue" },
+  { id: "notInAging", label: "Not in aging" },
+];
+// net advance = advance less the advance rebate (worked out here so it never depends on the server version)
+const netAdv = (x) => Math.max((x.advance || 0) - (x.advanceRebate || 0), 0);
+const STATUS = { paid: "Paid", partial: "Partial", unpaid: "Unpaid" };
+
+const peso = (n) => (n ? n.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—");
+const day = (iso) => (iso ? new Date(iso + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "—");
+const longDay = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+function FilePick({ label, hint, accept, multiple, files, onChange }) {
+  return (
+    <label className="pick">
+      <span className="pick-label">{label}</span>
+      <span className="pick-hint">{hint}</span>
+      <input type="file" accept={accept} multiple={multiple} onChange={(e) => onChange([...e.target.files])} />
+      <span className="pick-files">
+        {files.length ? files.map((f) => f.name).join(", ") : "Choose file" + (multiple ? "s" : "")}
+      </span>
+    </label>
+  );
+}
+
+// Survives a page reload but not closing the tab/browser: sessionStorage is wiped by the browser when the tab closes.
+const KEY = "shading-session";
+const loadSaved = () => { try { return JSON.parse(sessionStorage.getItem(KEY)) || {}; } catch { return {}; } };
+
+export default function App() {
+  const saved = useMemo(loadSaved, []);
+  const [sop, setSop] = useState([]);
+  const [aging, setAging] = useState([]);
+  const [result, setResult] = useState(saved.result || null);
+  const [tab, setTab] = useState(saved.tab || "current");
+  const [filter, setFilter] = useState(saved.filter || "all");
+  const [q, setQ] = useState(saved.q || "");
+  const [open, setOpen] = useState(() => new Set(saved.open || []));
+  const [sel, setSel] = useState(saved.sel || null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const run = async () => {
+    setBusy(true); setError("");
+    try {
+      const fd = new FormData();
+      fd.append("sop", sop[0]);
+      aging.forEach((f) => fd.append("aging", f));
+      const res = await fetch("/api/shade", { method: "POST", body: fd });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Could not compare the files.");
+      setResult(json); setTab("current"); setFilter("all"); setQ(""); setOpen(new Set());
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  useEffect(() => {
+    try {
+      if (!result) sessionStorage.removeItem(KEY);
+      else sessionStorage.setItem(KEY, JSON.stringify({ result, tab, filter, q, sel, open: [...open] }));
+    } catch { /* storage full or blocked: keep working in memory only */ }
+  }, [result, tab, filter, q, sel, open]);
+
+  const list = result ? result.sections[tab] || [] : [];
+  const counts = useMemo(() => {
+    const c = { all: list.length, paid: 0, partial: 0, unpaid: 0 };
+    list.forEach((a) => { c[a.status] = (c[a.status] || 0) + 1; });
+    return c;
+  }, [list]);
+  const shown = useMemo(() => {
+    const n = q.trim().toLowerCase();
+    return list.filter((a) => (filter === "all" || a.status === filter) && (!n || a.name.toLowerCase().includes(n) || (a.address || "").toLowerCase().includes(n)));
+  }, [list, filter, q]);
+  const tabInfo = TABS.find((t) => t.id === tab);
+  const toggle = (k) => setOpen((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; });
+
+  // Up / Down arrows move the selection to the previous / next paid or partial account, like a click
+  useEffect(() => {
+    if (tab === "notInAging") return;
+    const onKey = (e) => {
+      if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || "") || !shown.length) return;
+      e.preventDefault();
+      const keys = shown.map((a) => `${tab}-${a.no}`);
+      const dir = e.key === "ArrowDown" ? 1 : -1;
+      const i = keys.indexOf(sel);
+      // step in the arrow's direction, skipping unpaid accounts (a clicked unpaid row still moves on from its position)
+      let next = i < 0 ? (dir === 1 ? 0 : shown.length - 1) : i + dir;
+      while (next >= 0 && next < shown.length && shown[next].status === "unpaid") next += dir;
+      if (next < 0 || next >= shown.length || keys[next] === sel) return;
+      setSel(keys[next]);
+      setOpen((s) => {
+        const n = new Set(s);
+        if (sel) n.delete(sel);                                 // close the receipts of the row we left
+        if (shown[next].payments.length) n.add(keys[next]);     // open receipts of the new row, same as a click
+        return n;
+      });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shown, sel, tab]);
+
+  // keep the selected row visible while moving with the keyboard
+  useEffect(() => {
+    if (sel) document.querySelector(`tr[data-key="${sel}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [sel]);
+
+  return (
+    <main>
+      <header>
+        <h1>Shading</h1>
+        <p>Upload the SOP and the aging. The tool shows which accounts in the aging paid during the SOP cut-off.</p>
+      </header>
+
+      <section className="uploads">
+        <FilePick label="SOP" hint="Summary of payments (.xls or .xlsx)" accept=".xls,.xlsx" files={sop} onChange={setSop} />
+        <FilePick label="Aging" hint="Current, Overdue and New Accounts PDFs" accept=".pdf" multiple files={aging} onChange={setAging} />
+        <div className="run">
+          <button disabled={!sop.length || !aging.length || busy} onClick={run}>{busy ? "Comparing…" : "Compare"}</button>
+          {error && <span className="error" role="alert">{error}</span>}
+        </div>
+      </section>
+
+      {result && (
+        <>
+          <p className="window">
+            Aging as of <strong>{longDay(result.agingDate)}</strong>. SOP cut-off <strong>{longDay(result.window.start)}</strong> to <strong>{longDay(result.window.end)}</strong>.
+            {result.ignoredOutsideWindow > 0 && ` ${result.ignoredOutsideWindow} receipts dated outside the cut-off were ignored.`}
+          </p>
+
+          <div className="tabs" role="tablist">
+            {TABS.map((t) => (
+              <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? "on" : ""}
+                onClick={() => { setTab(t.id); setFilter("all"); setQ(""); }}>
+                {t.label} <span className="n-badge">{t.id === "notInAging" ? result.notInAging.length : result.sections[t.id].length}</span>
+              </button>
+            ))}
+            <button className="ghost right" onClick={() => exportXlsx(result)}>Download Excel</button>
+          </div>
+
+          {tab === "notInAging" ? (
+            <div className="tablewrap">
+              <p className="note">Receipts in the SOP that match no account in the aging. Most are downpayments on units released after the aging date.</p>
+              <table>
+                <thead><tr><th>Receipt</th><th>Date</th><th>Customer</th><th>Unit</th><th>Unit date</th><th className="n">Paid</th><th>Remarks</th></tr></thead>
+                <tbody>
+                  {result.notInAging.map((p) => (
+                    <tr key={p.doc}><td className="mono">{p.doc}</td><td>{day(p.date)}</td><td>{p.name}</td><td>{p.unit}</td><td>{p.unitDate}</td><td className="n">{peso(p.paid)}</td><td>{p.remarks}</td></tr>
+                  ))}
+                  {!result.notInAging.length && <tr><td colSpan="7" className="empty">Every receipt matched an account in the aging.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <>
+              <div className="toolbar">
+                <div className="chips">
+                  {["all", "paid", "partial", "unpaid"].map((f) => (
+                    <button key={f} className={`chip ${f} ${filter === f ? "on" : ""}`} onClick={() => setFilter(f)}>
+                      {f === "all" ? "All" : STATUS[f]} <span className="n-badge">{counts[f]}</span>
+                    </button>
+                  ))}
+                </div>
+                <input className="search" placeholder="Search name or address" value={q} onChange={(e) => setQ(e.target.value)} />
+              </div>
+
+              <div className="tablewrap">
+                <table>
+                  <thead>
+                    <tr><th>No.</th><th>Customer</th><th>Unit</th><th>Unit date</th><th>Address</th><th className="n">{tabInfo.due}</th><th>Status</th><th className="n">Paid</th><th className="n">To advance</th><th className="n">Advance rebate</th><th className="n">Net advance</th><th>Last payment</th></tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((a) => {
+                      const k = `${tab}-${a.no}`;
+                      const can = a.payments.length > 0;
+                      return (
+                        <Fragment key={k}>
+                          <tr data-key={k} className={`${a.status} clickable ${sel === k ? "selected" : ""}`} aria-selected={sel === k}
+                            onClick={() => { setSel(sel === k ? null : k); if (can) toggle(k); }}>
+                            <td>{a.no}</td><td>{a.name}</td><td>{a.unit}</td><td>{a.unitDate}</td><td>{a.address}</td>
+                            <td className="n">{peso(a.expected)}</td><td>{STATUS[a.status]}</td>
+                            <td className="n">{peso(a.paid)}</td><td className="n">{peso(a.advance)}</td><td className="n">{peso(a.advanceRebate)}</td><td className="n">{peso(netAdv(a))}</td><td>{day(a.lastPayment)}{a.payments.length > 1 ? ` (${a.payments.length} receipts)` : ""}</td>
+                          </tr>
+                          {open.has(k) && (
+                            <tr className="detail"><td colSpan="12">
+                              <table className="inner">
+                                <thead><tr><th>Receipt</th><th>Date</th><th className="n">Paid</th><th className="n">To overdue</th><th className="n">To current</th><th className="n">To advance</th><th className="n">Rebate</th><th className="n">Advance rebate</th><th className="n">Net advance</th><th>SOP remarks</th></tr></thead>
+                                <tbody>{a.payments.map((p) => (
+                                  <tr key={p.doc}><td className="mono">{p.doc}</td><td>{day(p.date)}</td><td className="n">{peso(p.paid)}</td><td className="n">{peso(p.overdue)}</td><td className="n">{peso(p.current)}</td><td className="n">{peso(p.advance)}</td><td className="n">{peso(p.rebate)}</td><td className="n">{peso(p.advanceRebate)}</td><td className="n">{peso(netAdv(p))}</td><td>{p.remarks}</td></tr>
+                                ))}</tbody>
+                              </table>
+                            </td></tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                    {!shown.length && <tr><td colSpan="12" className="empty">No accounts match this filter.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </main>
+  );
+}
