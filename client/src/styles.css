@@ -120,3 +120,34 @@ table.has-area .inner td { white-space: nowrap; min-width: 0; max-width: none; }
 
 [data-theme="pink"] .choice { border: 2px dashed var(--line); box-shadow: 0 4px 0 #fbd3e4; }
 [data-theme="pink"] .choice strong::before { content: "✿ "; }
+
+/* receipt preview of the selected account: visually attached to the selected row */
+tr.detail > td {
+  background: var(--sel);
+  padding: 10px 14px 14px 24px;
+  box-shadow: inset 3px 0 0 var(--accent), inset -3px 0 0 var(--accent), inset 0 -2px 0 var(--accent);
+}
+tr.detail > td::before {
+  content: "▼ Payments of the selected account";
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .4px;
+  text-transform: uppercase;
+  color: var(--sel-ink);
+}
+table.inner {
+  background: var(--card);
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+}
+table.inner th {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-bottom: 0;
+}
+table.inner td { border-top: 1px solid var(--line); }
