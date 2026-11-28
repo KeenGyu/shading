@@ -198,13 +198,19 @@ export async function buildWorkbook(result, now = new Date()) {
   const updated = now.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
   const sub = "SHADING";
 
-  for (const sec of SECTIONS) {
-    const list = result.sections[sec.id] || [];
+  const ics = result.system === "icsms";
+  const areaNo = (a) => String(a).replace(/\D/g, "");
+  // ICSMS: one set of sheets per area (A1 Current, A1 Overdue, ...). BMS: one sheet per section.
+  const groups = ics
+    ? (result.areas || []).flatMap((area) => SECTIONS.map((sec) => ({ sec, area, list: (result.sections[sec.id] || []).filter((a) => a.area === area) }))).filter((g) => g.list.length)
+    : SECTIONS.map((sec) => ({ sec, area: null, list: result.sections[sec.id] || [] }));
+
+  for (const { sec, area, list } of groups) {
     const columns = accountColumns(sec.due);
     const cnt = (s) => list.filter((a) => a.status === s).length;
     const rng = (col) => `${colLetter(col)}${FIRST}:${colLetter(col)}${FIRST + list.length - 1}`;
     addSheet(wb, {
-      name: sec.name, title: "Customer & Unit Records", subtitle: sub, columns, updated,
+      name: area ? `A${areaNo(area)} ${sec.name}` : sec.name, title: "Customer & Unit Records", subtitle: area ? `${sub} · ${area}` : sub, columns, updated,
       rows: list.map(accountRow),
       brand: { from: 12, to: 14 },
       summary: ({ hasRows }) => [
@@ -217,11 +223,15 @@ export async function buildWorkbook(result, now = new Date()) {
   }
 
   const nia = result.notInAging || [];
-  const rngP = `G${FIRST}:G${FIRST + nia.length - 1}`;
+  const recCols = ics ? [...receiptColumns.slice(0, 3), { h: "Area", w: 10, align: "center" }, ...receiptColumns.slice(3)] : receiptColumns;
+  const paidL = colLetter(recCols.findIndex((c) => c.h === "Paid") + 1);
+  const rngP = `${paidL}${FIRST}:${paidL}${FIRST + nia.length - 1}`;
   addSheet(wb, {
-    name: "Not in aging", title: "Receipts Not in Aging", subtitle: sub, columns: receiptColumns, updated,
-    rows: nia.map((p, i) => [i + 1, p.doc, isoDate(p.date), p.name, p.unit, p.unitDate, p.paid || 0, p.remarks]),
-    brand: { from: 6, to: 8 },
+    name: "Not in aging", title: "Receipts Not in Aging", subtitle: sub, columns: recCols, updated,
+    rows: nia.map((p, i) => (ics
+      ? [i + 1, p.doc, isoDate(p.date), (p.area || "").replace("AREA ", "Area "), p.name, p.unit, p.unitDate, p.paid || 0, p.remarks]
+      : [i + 1, p.doc, isoDate(p.date), p.name, p.unit, p.unitDate, p.paid || 0, p.remarks])),
+    brand: { from: recCols.length - 2, to: recCols.length },
     summary: ({ hasRows }) => [
       { from: 1, to: 3, label: "Total Receipts", result: nia.length, formula: hasRows ? `COUNTA(B${FIRST}:B${FIRST + nia.length - 1})` : null, fill: C.indigo },
       { from: 4, to: 5, label: "Total Paid", color: C.paid.bright, result: nia.reduce((s, p) => s + (p.paid || 0), 0), formula: hasRows ? `SUM(${rngP})` : null, fmt: PESO },
@@ -236,7 +246,7 @@ export async function exportXlsx(result) {
   const blob = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url; a.download = `shading_${result.agingDate}.xlsx`;
+  a.href = url; a.download = `shading_${result.system === "icsms" ? "icsms_" : ""}${result.agingDate}.xlsx`;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }

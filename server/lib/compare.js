@@ -21,7 +21,7 @@ export function splitRebate(remarks, rebate, windowStart) {
   return { rebate: per * (eligible.length - adv), advanceRebate: per * adv, advanceInstallments: adv };
 }
 
-function score(a, p) {
+export function scoreMatch(a, p) {
   if (a.nn === p.nn && a.unitDate === p.unitDate) return [1, "exact"];
   const sameDate = a.unitDate && a.unitDate === p.unitDate;
   const sameModel = a.model.slice(0, 6) === p.model.slice(0, 6);
@@ -31,13 +31,13 @@ function score(a, p) {
   return [0, ""];
 }
 
-function statusOf(a, pays) {
+export function statusOf(a, pays) {
   if (!pays.length) return "unpaid";
   if (a.category === "OVERDUE") {
     const applied = pays.reduce((s, p) => s + p.overdue, 0);
     return applied >= a.expected - 0.5 ? "paid" : "partial";
   }
-  return pays.some((p) => /full of/i.test(p.remarks)) ? "paid" : "partial";
+  return pays.some((p) => /full\s+(of|dp)\b/i.test(p.remarks)) ? "paid" : "partial";
 }
 
 export function compare({ agingDate, entries, sop }) {
@@ -53,7 +53,7 @@ export function compare({ agingDate, entries, sop }) {
   for (const p of inWindow) {
     let best = null;
     for (const a of accounts) {
-      const [s, how] = score(a, p);
+      const [s, how] = scoreMatch(a, p);
       if (s > 0 && (!best || s > best.s)) best = { a, s, how };
     }
     if (best) best.a.payments.push({ ...p, paid: p.amount || p.dp, matchedBy: best.how, ...splitRebate(p.remarks, p.rebate, window.start) });
