@@ -9,6 +9,19 @@ const TABS = [
 ];
 // net advance = advance less the advance rebate (worked out here so it never depends on the server version)
 const netAdv = (x) => Math.max((x.advance || 0) - (x.advanceRebate || 0), 0);
+const THEMES = [
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+  { id: "pink", label: "Pink" },
+];
+// Only the theme choice is remembered between visits; SOP/aging data never is.
+const initialTheme = () => {
+  try {
+    const t = localStorage.getItem("shading-theme");
+    if (THEMES.some((x) => x.id === t)) return t;
+  } catch { /* storage blocked */ }
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+};
 const STATUS = { paid: "Paid", partial: "Partial", unpaid: "Unpaid" };
 
 const peso = (n) => (n ? n.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—");
@@ -44,6 +57,12 @@ export default function App() {
   const [sel, setSel] = useState(saved.sel || null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [theme, setTheme] = useState(initialTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("shading-theme", theme); } catch { /* ignore */ }
+  }, [theme]);
 
   const run = async () => {
     setBusy(true); setError("");
@@ -112,8 +131,17 @@ export default function App() {
   return (
     <main>
       <header>
-        <h1>Shading</h1>
-        <p>Upload the SOP and the aging. The tool shows which accounts in the aging paid during the SOP cut-off.</p>
+        <div className="head-row">
+          <div>
+            <h1>Shading</h1>
+            <p>Upload the SOP and the aging. The tool shows which accounts in the aging paid during the SOP cut-off.</p>
+          </div>
+          <div className="themes" role="group" aria-label="Theme">
+            {THEMES.map((t) => (
+              <button key={t.id} className={theme === t.id ? "on" : ""} aria-pressed={theme === t.id} onClick={() => setTheme(t.id)}>{t.label}</button>
+            ))}
+          </div>
+        </div>
       </header>
 
       <section className="uploads">
